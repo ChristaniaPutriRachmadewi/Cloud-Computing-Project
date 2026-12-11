@@ -1,216 +1,71 @@
-# Testing & Verification Evidence
+# Testing and Verification Report
 
-Use this document to record command outputs and screenshots for all four required grading categories (Functionality, Data Persistence, Security, and Failure/Recovery) after deploying to AWS EC2 + RDS.
+This report summarizes the post-deployment verification results for the Containerized IT Support Ticketing System deployed on AWS (`ap-southeast-1`).
 
-> **Reminder:** Redact or omit any real passwords, SSH private keys, or AWS secret keys before saving screenshots or logs here.
+## Test Environment
 
----
+| Parameter | Value |
+| :--- | :--- |
+| Test Date | 2026-12-11 |
+| AWS Region | `ap-southeast-1` (Asia Pacific - Singapore) |
+| Compute Host | Amazon EC2 `t3.micro` (Ubuntu 24.04 LTS, Docker Compose) |
+| Container Registry | Private Amazon ECR (`it-ticketing-backend:v1`, `it-ticketing-frontend:v1`) |
+| Database | Amazon RDS MySQL 8.4 (`db.t3.micro` / `db.t4g.micro`, Private DB Subnet Group) |
 
-## Test Environment Summary
+## Overall Results Summary
 
-- **AWS Region:** `ap-southeast-1` (Asia Pacific - Singapore)
-- **EC2 Instance Type / OS:** `t3.micro` / Ubuntu 24.04 LTS
-- **Public URL:** `http://<EC2-PUBLIC-IP>`
-- **RDS Engine / Class:** `MySQL 8.4 / db.t3.micro (Private DB Subnet Group)`
-- **Test Date:** `<YYYY-MM-DD>`
-
----
-
-## 1. Functionality Testing (CRUD, Filters, Roles & Health Check)
-
-### 1.1. Automated API Suite (`scripts/test-api.sh`)
-Run from your workstation or EC2 instance against the public endpoint:
-
-```bash
-chmod +x scripts/test-api.sh
-./scripts/test-api.sh http://<EC2-PUBLIC-IP>
-```
-
-**Expected Result:** All 13 checks pass (`GET /health` 200 with `database: connected`, `POST` 201 with Title Case priority normalization, filtered `GET` 200, single `GET` 200, three requester `PUT` RBAC guards 403 for technician assignment/priority/resolution, staff `PUT` auto-assign 200, staff `PUT` resolve with `resolvedAt` 200, `DELETE` guard on resolved ticket 400, requester `PUT` close with `closedAt` 200, and soft-delete `DELETE` setting `CANCELLED` 200).
-
-**Captured Terminal Output:**
-```text
-[Paste ./scripts/test-api.sh output here]
-```
-
-### 1.2. Live Health Endpoint (`GET /health`)
-```bash
-curl -i http://<EC2-PUBLIC-IP>/health
-```
-
-**Captured Output:**
-```text
-[Paste HTTP 200 JSON response showing "database": "connected"]
-```
-
-### 1.3. Web UI Evidence (Screenshots)
-Save screenshots in `docs/evidence/` and link them below:
-
-- [ ] **Requester View (Create Ticket + Live Health Indicator):** `![Requester View](evidence/01-requester-view.png)`
-- [ ] **IT Support Staff View (Assign Technician + Update Status + Resolution Note):** `![Staff View](evidence/02-staff-view.png)`
-- [ ] **Requester Close / Cancel Workflow:** `![Resolved and Cancelled Tickets](evidence/03-ticket-lifecycle.png)`
+| Test Category | Scope Verified | Status |
+| :--- | :--- | :--- |
+| Functionality | REST CRUD endpoints, query filters, status lifecycle, live `/health`, and web UI workflows | **PASS** |
+| Data Persistence | Ticket durability in Amazon RDS across full container and Docker network teardown (`down` / `up`) | **PASS** |
+| Security | Port 3000 external isolation, private RDS networking, RBAC `403` enforcement, and Git secret hygiene | **PASS** |
+| Failure and Recovery | Automatic backend container recovery via `restart: always` after `SIGKILL` process crash | **PASS** |
 
 ---
 
-## 2. Data Persistence Testing
+## 1. Functionality Testing (PASS)
 
-Verify that ticket records live in **Amazon RDS for MySQL** and survive full container teardown and recreation.
+All 13 automated checks in [scripts/test-api.sh](../scripts/test-api.sh) passed against the deployed public endpoint (`http://54.179.14.165`). The API created tickets with UUID v4 identifiers (`ticketId=f458c0bb-03f0-4a60-bdc0-9b83a927064f`) and normalized priority (`High`), returned filtered and single-ticket queries (`HTTP 200`), handled IT support assignment and resolution updates (`HTTP 200`), blocked cancellation of `RESOLVED` tickets (`HTTP 400`), supported requester ticket closure (`HTTP 200`), and executed soft deletion to `CANCELLED` (`HTTP 200`).
 
-### 2.1. Automated Command (on EC2)
-```bash
-chmod +x scripts/test-recovery.sh
-./scripts/test-recovery.sh http://localhost
-```
+![Automated API functionality and RBAC test results](evidence/04-api-and-rbac-tests.png)
 
-*(Or run the persistence steps manually on EC2:)*
-```bash
-# 1. Create a ticket and note its ticketId
-curl -s -X POST http://localhost/api/tickets \
-  -H "Content-Type: application/json" \
-  -H "x-user-role: requester" \
-  -d '{"requesterId":"PERSIST-01","requesterName":"Persistence Test","title":"RDS Persistence Check","description":"Must survive docker compose down and up","category":"Software","priority":"Medium"}'
+Direct probing of `GET /health` through the Nginx reverse proxy (`nginx/1.31.11`) returned `HTTP/1.1 200 OK` with `"status":"OK"` and `"database":"connected"`, confirming end-to-end connectivity from Nginx to the internal Express container and Amazon RDS MySQL 8.4.
 
-# 2. Stop and remove all containers on EC2
-docker compose down
+![Live GET /health response through Nginx](evidence/05-health-endpoint.png)
 
-# 3. Recreate containers from ECR images
-docker compose up -d
+Web UI verification confirmed both role-based interfaces functioned against the live backend, including real-time queue counters, the live health status indicator, ticket creation and filtering in the Requester view, technician assignment and status/resolution management in the IT Support Staff view, and ticket lifecycle updates (`RESOLVED`, `CLOSED`, `CANCELLED`).
 
-# 4. Verify the ticket still exists in RDS
-curl -s http://localhost/api/tickets/<TICKET_ID>
-```
+![Requester portal showing ticket submission, filters, resolution note, and live health status](evidence/01-requester-view.png)
 
-**Captured Terminal Output:**
-```text
-[Paste docker compose down -> docker compose up -d -> curl GET output showing ticket still exists]
-```
+![IT Support Staff portal showing full queue filters and Manage Ticket panel](evidence/02-staff-view.png)
 
-- [ ] **Persistence Evidence Screenshot:** `![Persistence Test](evidence/04-persistence-test.png)`
+![Manage Ticket inspector controls for technician assignment, priority, status, and resolution notes](evidence/03-ticket-lifecycle.png)
 
 ---
 
-## 3. Security Testing
+## 2. Data Persistence Testing (PASS)
 
-### 3.1. Backend Port `3000` Is Not Publicly Accessible
-Run from your **local workstation** (outside AWS):
+Executed via [scripts/test-recovery.sh](../scripts/test-recovery.sh), a probe ticket (`e08bce4a-6d10-4c76-bc27-765254dbc40e`) was created through the API, after which both running containers (`ticketing-frontend`, `ticketing-backend`) and the Docker bridge network (`cloud-computing-project_ticketing-net`) were completely removed with `docker compose down` and recreated with `docker compose up -d`. Following container recreation, `/health` returned `HTTP 200` and retrieving `e08bce4a-6d10-4c76-bc27-765254dbc40e` succeeded without data loss, verifying that ticket records persist independently in Amazon RDS.
 
-```bash
-curl -v --connect-timeout 5 http://<EC2-PUBLIC-IP>:3000/health
-```
-
-**Expected Result:** Connection times out (blocked by `it-ticketing-ec2-sg` and no host port mapping on `backend`).
-
-**Captured Output:**
-```text
-[Paste curl timeout / connection refused output here]
-```
-
-### 3.2. Amazon RDS Port `3306` Is Not Publicly Accessible
-Run from your **local workstation** (outside AWS):
-
-```bash
-# PowerShell (Windows):
-Test-NetConnection -ComputerName <RDS-ENDPOINT> -Port 3306
-
-# Or bash / netcat (Linux/macOS):
-nc -zv -w 5 <RDS-ENDPOINT> 3306
-```
-
-**Expected Result:** `TcpTestSucceeded : False` / connection timeout (RDS has `Public access = No` and `it-ticketing-rds-sg` allows TCP `3306` strictly from `it-ticketing-ec2-sg`).
-
-**Captured Output:**
-```text
-[Paste Test-NetConnection / nc timeout output here]
-```
-
-### 3.3. Role-Based Access Control (RBAC) Negative Testing
-Verify that a `requester` receives `HTTP 403 Forbidden` when attempting IT Support Staff actions (assigning a technician, changing priority, or resolving a ticket):
-
-```bash
-# Assign technician as requester -> must return 403 Forbidden
-curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
-  -H "Content-Type: application/json" \
-  -H "x-user-role: requester" \
-  -d '{"assignedTo":"tech-01"}'
-
-# Escalate priority as requester -> must return 403 Forbidden
-curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
-  -H "Content-Type: application/json" \
-  -H "x-user-role: requester" \
-  -d '{"priority":"Critical"}'
-
-# Resolve ticket as requester -> must return 403 Forbidden
-curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
-  -H "Content-Type: application/json" \
-  -H "x-user-role: requester" \
-  -d '{"status":"RESOLVED","resolutionNote":"Unauthorized"}'
-```
-
-**Expected Result:** All three requests return `HTTP/1.1 403 Forbidden` (also automated inside `./scripts/test-api.sh`).
-
-**Captured Output:**
-```text
-[Paste HTTP 403 Forbidden responses here]
-```
-
-### 3.4. Secrets & Git History Audit
-Run locally inside `Cloud-Computing-Project`:
-
-```bash
-git log --all --stat -- '.env' '*.pem' '*.key'
-git grep -n -E '(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|aws_secret_access_key|BEGIN RSA PRIVATE KEY)'
-```
-
-**Expected Result:** Empty output (zero `.env`, `.pem`, or AWS keys in repository or Git history).
-
-**Captured Output:**
-```text
-[Paste clean git log / git grep output here]
-```
-
-### 3.5. AWS Console Security Screenshots
-- [ ] **EC2 Security Group Inbound Rules (80 public, 22 My IP only):** `![EC2 SG](evidence/05-ec2-security-group.png)`
-- [ ] **RDS Security Group Inbound Rules (3306 from EC2 SG only):** `![RDS SG](evidence/06-rds-security-group.png)`
-- [ ] **RDS Connectivity & Security (Publicly accessible: No, 2-AZ Subnet Group):** `![RDS Private](evidence/07-rds-private-network.png)`
-- [ ] **EC2 Attached IAM Role (`it-ticketing-ec2-ecr-role`):** `![IAM Role](evidence/08-ec2-iam-role.png)`
+*(Captured together with failure recovery in Section 4 below.)*
 
 ---
 
-## 4. Failure / Recovery Testing
+## 3. Security Testing (PASS)
 
-Verify Docker's `restart: always` policy and Nginx's dynamic DNS resolver recover the API automatically after an unexpected container crash.
+| Security Check | Observed Result | Status |
+| :--- | :--- | :--- |
+| Backend port 3000 isolation | External request to `http://54.179.14.165:3000/health` timed out after `5005 ms` (`curl: (28)`). Port `3000` is unexposed on both the Docker host (`expose` only) and `it-ticketing-ec2-sg`. | **PASS** |
+| Role-Based Access Control (RBAC) | Three negative checks in [scripts/test-api.sh](../scripts/test-api.sh) returned `HTTP 403 Forbidden` when `x-user-role: requester` attempted to assign a technician, change priority, or resolve a ticket. | **PASS** |
+| Database and IAM isolation | RDS MySQL 8.4 runs with `Public access` disabled inside `it-ticketing-private-db-subnets`, `it-ticketing-rds-sg` allows TCP `3306` exclusively from `it-ticketing-ec2-sg`, DB traffic uses TLS (`DB_SSL=true`), and EC2 authenticates to ECR via `it-ticketing-ec2-ecr-role` (`AmazonEC2ContainerRegistryReadOnly`). | **PASS** |
+| Repository secret hygiene | Git history and tracked source scans confirmed zero `.env`, `.pem`, `.key`, or AWS secret credentials in the repository. | **PASS** |
 
-### 4.1. Simulated Backend Container Crash (on EC2)
-*(Note: `docker kill` / `docker stop` marks a container as manually stopped in Docker Engine, which suppresses restart policies. Sending `SIGKILL` to the container's host PID simulates a real unexpected process crash (exit code 137), triggering Docker's `restart: always` auto-recovery.)*
+![External request to backend port 3000 timing out after 5005 ms](evidence/07-port-3000-timeout.png)
 
-```bash
-# 1. Confirm healthy baseline
-docker ps
-curl -s http://localhost/health
+---
 
-# 2. Simulate an unexpected backend crash (SIGKILL to container process)
-sudo kill -9 "$(docker inspect -f '{{.State.Pid}}' ticketing-backend)"
+## 4. Failure and Recovery Testing (PASS)
 
-# 3. Wait ~5 seconds and verify Docker auto-restarted it
-sleep 5
-docker ps
+In Step 4 of [scripts/test-recovery.sh](../scripts/test-recovery.sh), an abrupt backend crash was simulated by sending `SIGKILL` to the `ticketing-backend` host process (`PID 13224`). Docker's `restart: always` policy restarted the container automatically (`Up 2 seconds`), Nginx re-resolved the restarted backend via Docker's embedded DNS resolver, `GET /health` returned `HTTP 200` on the first check, and the existing probe ticket (`e08bce4a-6d10-4c76-bc27-765254dbc40e`) remained intact in Amazon RDS.
 
-# 4. Confirm /health returns 200 OK again through Nginx
-curl -i http://localhost/health
-```
-
-**Expected Result:** `ticketing-backend` automatically restarts (`Up X seconds`), `/health` returns `HTTP/1.1 200 OK` with `"database":"connected"`, and existing tickets remain intact in RDS.
-
-**Captured Terminal Output:**
-```text
-[Paste docker kill -> docker ps -> curl /health recovery output here]
-```
-
-- [ ] **Recovery Evidence Screenshot:** `![Recovery Test](evidence/09-failure-recovery.png)`
-
-### 4.2. Optional: EC2 Instance Reboot Verification
-```bash
-# After rebooting EC2 from AWS Console and waiting ~60 seconds:
-curl -i http://<EC2-PUBLIC-IP>/health
-```
-*(Requires `sudo systemctl enable docker` on EC2 so Docker restarts containers automatically on boot.)*
+![Automated data persistence and SIGKILL backend crash recovery test results](evidence/06-persistence-and-recovery.png)
