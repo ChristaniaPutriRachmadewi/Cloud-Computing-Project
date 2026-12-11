@@ -1003,6 +1003,17 @@ function App() {
                 </div>
 
                 <div className="field">
+                  <label htmlFor="staff-filter-requester">Requester ID</label>
+                  <input
+                    id="staff-filter-requester"
+                    name="requesterId"
+                    value={filters.requesterId}
+                    onChange={handleFilterChange}
+                    placeholder="e.g. STU001"
+                  />
+                </div>
+
+                <div className="field">
                   <label htmlFor="staff-filter-assignee">Assigned To</label>
                   <input
                     id="staff-filter-assignee"
