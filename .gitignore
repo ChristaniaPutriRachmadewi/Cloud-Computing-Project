@@ -6,6 +6,13 @@ node_modules/
 .env.*
 !.env.example
 
+# SSH keys and AWS credentials
+*.pem
+*.key
+*.ppk
+credentials
+.aws/
+
 # Logs
 *.log
 npm-debug.log*

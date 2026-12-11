@@ -1,23 +1,47 @@
-
 services:
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: ticketing-backend:v1
+    image: ${BACKEND_IMAGE:-ticketing-backend:v1}
     container_name: ticketing-backend
-    ports:
-      - "3000:3000"
-    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: 3000
+      NODE_ENV: production
+    expose:
+      - "3000"
+    restart: always
+    networks:
+      - ticketing-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    image: ticketing-frontend:v1
+    image: ${FRONTEND_IMAGE:-ticketing-frontend:v1}
     container_name: ticketing-frontend
     ports:
-      - "8080:80"
+      - "${FRONTEND_PORT:-80}:80"
     depends_on:
       - backend
-    restart: unless-stopped
+    restart: always
+    networks:
+      - ticketing-net
+
+networks:
+  ticketing-net:
+    driver: bridge
