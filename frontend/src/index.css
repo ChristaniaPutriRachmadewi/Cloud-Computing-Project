@@ -1,8 +1,102 @@
+:root {
+  --navy: #132f52;
+  --navy-deep: #0d223c;
+  --accent: #1d5ea8;
+  --accent-hover: #154882;
+  --accent-soft: #e6eef8;
+  --canvas: #f2f5f9;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --ink: #182230;
+  --ink-muted: #475569;
+  --border: #cbd5e1;
+  --border-control: #64748b;
+  --danger: #b42318;
+  --danger-soft: #fff1f2;
+  --danger-ink: #9f1239;
+  --ok-bg: #e6f6ec;
+  --ok-ink: #166534;
+  --warn-bg: #fef3c7;
+  --warn-ink: #854d0e;
+  --high-bg: #ffedd5;
+  --high-ink: #9a3412;
+  --crit-bg: #fee2e2;
+  --crit-ink: #991b1b;
+  --radius-tag: 4px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
 
 html {
   min-width: 320px;
+  font-size: 100%;
 }
 
 body {
+  margin: 0;
   min-width: 320px;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.5;
+  background-color: var(--canvas);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a[href],
+button:not(:disabled),
+select:not(:disabled),
+summary,
+label[for],
+[role="tab"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
