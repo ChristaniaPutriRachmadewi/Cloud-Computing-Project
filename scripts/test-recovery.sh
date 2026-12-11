@@ -79,9 +79,18 @@ if [ "$FOUND_TITLE" != "Persistence Verification Ticket" ]; then
 fi
 echo "[PASS] Data Persistence verified: ticket ${TICKET_ID} survived container recreation"
 
-echo "--- Step 4: Failure / Recovery Test (docker kill ${BACKEND_CONTAINER}) ---"
-docker kill "${BACKEND_CONTAINER}"
-echo "       Simulated backend crash via docker kill ${BACKEND_CONTAINER}"
+echo "--- Step 4: Failure / Recovery Test (unexpected backend process crash) ---"
+# Note: 'docker kill' marks a container as manually stopped in Docker Engine, which
+# intentionally suppresses restart policies. Killing the container's host PID with
+# SIGKILL simulates a real unexpected crash (exit 137) so Docker's 'restart: always' triggers.
+BACKEND_PID="$(docker inspect -f '{{.State.Pid}}' "${BACKEND_CONTAINER}")"
+if [ -n "$BACKEND_PID" ] && [ "$BACKEND_PID" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  sudo kill -9 "${BACKEND_PID}"
+  echo "       Simulated unexpected backend crash via SIGKILL on host PID ${BACKEND_PID}"
+else
+  docker exec "${BACKEND_CONTAINER}" kill -TERM 1
+  echo "       Simulated unexpected backend exit via SIGTERM inside ${BACKEND_CONTAINER}"
+fi
 sleep 3
 docker ps --filter "name=${BACKEND_CONTAINER}" --format "table {{.Names}}\t{{.Status}}"
 wait_for_health

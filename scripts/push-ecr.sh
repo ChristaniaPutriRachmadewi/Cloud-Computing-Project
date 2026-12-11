@@ -7,9 +7,9 @@ set -euo pipefail
 #   - Private ECR repositories created: it-ticketing-backend, it-ticketing-frontend
 #
 # Usage:
-#   AWS_REGION=us-east-1 IMAGE_TAG=v1 ./scripts/push-ecr.sh
+#   AWS_REGION=ap-southeast-1 IMAGE_TAG=v1 ./scripts/push-ecr.sh
 
-AWS_REGION="${AWS_REGION:-us-east-1}"
+AWS_REGION="${AWS_REGION:-ap-southeast-1}"
 IMAGE_TAG="${IMAGE_TAG:-v1}"
 BACKEND_REPO="${BACKEND_REPO:-it-ticketing-backend}"
 FRONTEND_REPO="${FRONTEND_REPO:-it-ticketing-frontend}"

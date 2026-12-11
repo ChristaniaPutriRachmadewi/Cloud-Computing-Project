@@ -15,49 +15,7 @@ The Containerized IT Support Ticketing System is a full-stack IT Service Managem
 
 ## 2. As-Built Cloud Architecture
 
-```mermaid
-flowchart TD
-    Dev["Developer Workstation"] -->|"docker build and push (IAM CLI)"| ECR["Amazon ECR (Private Repositories: backend, frontend)"]
-    User["Requester / IT Support Staff (Browser / HTTP Client)"] -->|"HTTP :80"| IGW["Internet Gateway"]
-
-    subgraph AWS["AWS Cloud"]
-        IAM["IAM Role: it-ticketing-ec2-ecr-role (AmazonEC2ContainerRegistryReadOnly)"]
-        ECR -.->|"Authorized docker pull"| EC2
-        IAM -.->|"Attached Instance Profile"| EC2
-
-        subgraph VPC["Amazon VPC (10.0.0.0/16)"]
-            IGW --> RT["Public Route Table (0.0.0.0/0 -> IGW)"]
-            RT --> PubSub
-
-            subgraph PubSub["Public Subnet (AZ-1)"]
-                EC2SG["EC2 Security Group (Inbound: TCP :80 from 0.0.0.0/0, TCP :22 from Admin IP)"]
-                EC2SG -.-> EC2
-
-                subgraph EC2["Amazon EC2 Instance (t3.micro / t2.micro, Docker Engine + Compose)"]
-                    subgraph DockerNet["Internal Docker Bridge Network (ticketing-net)"]
-                        FE["Frontend Container: React Web UI + Nginx (Host :80 -> Container :80)"]
-                        BE["Backend Container: Node.js + Express REST API (Internal :3000 Only)"]
-                        FE -->|"Reverse Proxy /api/* and /health"| BE
-                    end
-                end
-            end
-
-            RDSSG["RDS Security Group (Inbound: TCP :3306 from EC2 Security Group Only)"]
-            RDSSG -.-> RDS
-
-            subgraph DBGroup["Private DB Subnet Group (2 Availability Zones, Public Access Disabled)"]
-                subgraph PrivA["Private Subnet A (AZ-1)"]
-                    RDS[("Amazon RDS for MySQL (db.t3.micro, SupportTicket Table, :3306)")]
-                end
-                subgraph PrivB["Private Subnet B (AZ-2)"]
-                    Standby["Secondary AZ Private Subnet (Required for RDS Subnet Group)"]
-                end
-            end
-
-            BE -->|"Parameterized SQL (TCP :3306)"| RDS
-        end
-    end
-```
+![alt text](docs/architecture.png)
 
 Detailed sequence diagrams, security group specifications, and architectural trade-offs are documented in [docs/architecture.md](docs/architecture.md).
 
@@ -68,9 +26,9 @@ Detailed sequence diagrams, security group specifications, and architectural tra
 | AWS Service | Configuration | Role in Architecture |
 | :--- | :--- | :--- |
 | **Amazon VPC** | CIDR `10.0.0.0/16`, 1 Public Subnet (AZ-1), 2 Private Subnets (AZ-1 and AZ-2), 1 Internet Gateway, 0 NAT Gateways | Isolates public compute ingress from private database subnets while avoiding NAT Gateway charges. |
-| **Amazon EC2** | 1x `t3.micro` or `t2.micro` (Ubuntu 24.04 LTS or Amazon Linux 2023) | Hosts Docker Engine and Docker Compose running the Nginx reverse proxy and internal Express API containers. |
-| **Amazon ECR** | 2 Private Repositories (`it-ticketing-backend`, `it-ticketing-frontend`) | Stores versioned container images pulled by the EC2 host. |
-| **Amazon RDS (MySQL)** | MySQL 8.0, `db.t3.micro` (Free Tier template, 20 GiB, Single-AZ, `Public access = No`) | Provides persistent relational storage for the `SupportTicket` table within a 2-AZ Private DB Subnet Group. |
+| **Amazon EC2** | 1x `t3.micro` (Ubuntu 24.04 LTS, 20 GiB `gp3`) | Hosts Docker Engine and Docker Compose running the Nginx reverse proxy and internal Express API containers. |
+| **Amazon ECR** | 2 Private Repositories (`it-ticketing-backend`, `it-ticketing-frontend`) in `ap-southeast-1` | Stores versioned container images pulled by the EC2 host. |
+| **Amazon RDS (MySQL)** | MySQL 8.4, `db.t3.micro` or `db.t4g.micro` (Single-AZ, 20 GiB, `Public access = No`) | Provides persistent relational storage for the `SupportTicket` table within a 2-AZ Private DB Subnet Group. |
 | **AWS IAM** | Role `it-ticketing-ec2-ecr-role` with `AmazonEC2ContainerRegistryReadOnly` | Supplies temporary instance-profile credentials for keyless ECR image pulls from EC2. |
 | **Security Groups** | `it-ticketing-ec2-sg` and `it-ticketing-rds-sg` | Enforces network access control: TCP `80` public, TCP `22` restricted to administrator IP, TCP `3306` restricted strictly to `it-ticketing-ec2-sg`, and TCP `3000` unexposed externally. |
 
@@ -100,7 +58,7 @@ Cloud-Computing-Project/
 │   ├── architecture.md       # System architecture, request flows, security matrix, and trade-offs
 │   └── testing-evidence.md   # Verification commands and evidence template for all 4 test categories
 ├── docker-compose.yml        # Production EC2 orchestration (port 80, internal backend, restart: always)
-├── docker-compose.local.yml  # Optional local MySQL 8.0 override for pre-deployment testing
+├── docker-compose.local.yml  # Optional local MySQL 8.4 override for pre-deployment testing
 ├── .env.example              # Environment variable template (contains no secrets)
 ├── .gitattributes            # Enforces LF line endings for shell scripts
 └── .gitignore                # Excludes .env, *.pem, *.key, node_modules, and build artifacts
@@ -150,7 +108,7 @@ The `SupportTicket` table is initialized automatically on backend startup by [ba
    cp .env.example .env
    ```
    Configure `DB_USER`, `DB_PASSWORD`, `DB_NAME=ticketing_db`, `MYSQL_ROOT_PASSWORD`, and `FRONTEND_PORT=8080` in `.env`.
-2. Start the application stack with the local MySQL 8.0 override:
+2. Start the application stack with the local MySQL 8.4 override:
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.local.yml up --build -d
    ```
@@ -162,144 +120,256 @@ The `SupportTicket` table is initialized automatically on backend startup by [ba
 
 ---
 
-## 7. AWS Deployment Procedure
+## 7. AWS Deployment Procedure (Personal AWS Account, `ap-southeast-1`)
 
-All steps below assume deployment within a single AWS Region (for example, `us-east-1` or `ap-southeast-1`) using Free-Tier eligible instance sizes and zero NAT Gateways.
+All steps below reflect the current AWS Management Console workflow targeting **Asia Pacific (Singapore) (`ap-southeast-1`)** with zero NAT Gateways. Set the top-right AWS Console region switcher to **`Asia Pacific (Singapore) ap-southeast-1`** before starting Step 1.
 
-### Step 1: Provision VPC, Subnets, and DB Subnet Group
-1. Navigate to **VPC -> Create VPC** and select **VPC and more**:
-   - Name tag: `it-ticketing`
-   - IPv4 CIDR block: `10.0.0.0/16`
-   - Availability Zones: `2`
-   - Public subnets: `1` (or `2`)
-   - Private subnets: `2`
-   - NAT gateways: **None**
-   - VPC endpoints: **None**
-   - Enable DNS hostnames and DNS resolution.
-2. Navigate to **RDS -> Subnet groups -> Create DB subnet group**:
-   - Name: `it-ticketing-private-db-subnets`
-   - VPC: `it-ticketing-vpc`
-   - Availability Zones: select both Availability Zones and attach only the **2 Private Subnets**.
+> **Cost Control and Billing Safeguards (Read Before Starting):**
+> - **Create an AWS Budget first:** Accounts opened after July 15, 2025 operate on AWS's credit-based Free Plan ($100 at sign-up plus up to $100 earned via onboarding activities such as creating a budget, launching EC2, and creating RDS). Older accounts are past the legacy 12-month window and are billed at standard On-Demand rates. Select the RDS `Sandbox` template strictly as a UI shortcut for Single-AZ deployment, then manually confirm micro sizing (`db.t3.micro`/`db.t4g.micro`) and `20 GiB` storage.
+> - **Select MySQL 8.4.x exclusively (never MySQL 8.0.x):** Standard support for Amazon RDS MySQL 8.0 ended on July 31, 2026. Any MySQL 8.0 RDS instance automatically incurs an RDS Extended Support surcharge (starting at $0.10/vCPU-hour on top of instance costs). MySQL 8.4 remains under standard support through July 31, 2029.
+> - **Monitor ongoing charges:** Same-region Amazon ECR pulls to EC2 in `ap-southeast-1` are free, while private ECR storage is billed at $0.10/GB-month. Public IPv4 addresses cost $0.005/hour (approximately $3.65/month when active 24/7). Stopping an RDS instance does not stop billing permanently: AWS automatically restarts stopped RDS databases after 7 consecutive days. Always execute Section 8 cleanup once testing evidence and demo recordings are complete.
 
-### Step 2: Configure Security Groups
-1. Create **`it-ticketing-ec2-sg`** in `it-ticketing-vpc`:
-   - Inbound Rule 1: `HTTP`, TCP `80`, Source `0.0.0.0/0`
-   - Inbound Rule 2: `SSH`, TCP `22`, Source **My IP**
-2. Create **`it-ticketing-rds-sg`** in `it-ticketing-vpc`:
-   - Inbound Rule 1: `MYSQL/Aurora`, TCP `3306`, Source **`it-ticketing-ec2-sg`** (Security Group ID reference)
+### Step 1: Create Custom VPC and Subnets
+1. Open **VPC -> Your VPCs -> Create VPC** and select **VPC and more**.
+2. Configure the following fields:
+   - **Name tag auto-generation:** `it-ticketing`
+   - **IPv4 CIDR block:** `10.0.0.0/16`
+   - **Number of Availability Zones (AZs):** `2`
+   - **Number of public subnets:** `1` (or `2`)
+   - **Number of private subnets:** `2`
+   - **NAT gateways ($):** `None`
+   - **VPC endpoints:** `None`
+   - **DNS options:** Keep both **Enable DNS hostnames** and **Enable DNS resolution** checked.
+3. Click **Create VPC** and confirm `it-ticketing-vpc` is created with an Internet Gateway, public route table (`0.0.0.0/0 -> IGW`), and private subnets.
 
-### Step 3: Create Least-Privilege IAM Role for EC2
-1. Navigate to **IAM -> Roles -> Create role**:
-   - Trusted entity type: **AWS service -> EC2**
-   - Permissions policy: attach **`AmazonEC2ContainerRegistryReadOnly`**
-   - Role name: `it-ticketing-ec2-ecr-role`
+### Step 2: Create Security Groups
+1. Open **VPC -> Security groups -> Create security group** to create the EC2 security group:
+   - **Security group name:** `it-ticketing-ec2-sg`
+   - **Description:** `Public HTTP ingress and restricted SSH for IT Ticketing EC2 host`
+   - **VPC:** `it-ticketing-vpc`
+   - **Inbound rules:**
+     - Rule 1: Type `HTTP`, Port `80`, Source `Anywhere-IPv4` (`0.0.0.0/0`)
+     - Rule 2: Type `SSH`, Port `22`, Source `My IP` *(Note: consumer ISPs and campus networks frequently rotate public IP addresses. If SSH times out later, update this rule to your new `My IP` rather than widening port `22` to `0.0.0.0/0`.)*
+   - Leave outbound rules at the default (`All traffic` to `0.0.0.0/0`) and click **Create security group**.
+2. Click **Create security group** again to create the RDS security group:
+   - **Security group name:** `it-ticketing-rds-sg`
+   - **Description:** `MySQL port 3306 restricted strictly to EC2 security group`
+   - **VPC:** `it-ticketing-vpc`
+   - **Inbound rules:**
+     - Rule 1: Type `MYSQL/Aurora`, Port `3306`, Source `Custom` -> select the Security Group ID of **`it-ticketing-ec2-sg`**
+   - Click **Create security group**.
 
-### Step 4: Provision Amazon RDS for MySQL
-1. Navigate to **RDS -> Create database**:
-   - Engine type: **MySQL** (MySQL 8.0.x)
-   - Template: **Free tier**
-   - DB instance identifier: `it-ticketing-db`
-   - Master username: `admin` (assign a strong password stored outside version control)
-   - DB instance class: `db.t3.micro` (or `db.t4g.micro`)
-   - Storage: `20 GiB` (`gp2`/`gp3`), with **Enable storage autoscaling** unchecked
-   - Connectivity:
-     - VPC: `it-ticketing-vpc`
-     - DB subnet group: `it-ticketing-private-db-subnets`
-     - Public access: **No**
-     - VPC security group: **`it-ticketing-rds-sg`**
-   - Additional configuration:
-     - Initial database name: **`ticketing_db`**
-     - Disable Performance Insights and Enhanced Monitoring to remain within Free Tier limits.
-2. Once status reaches **Available**, record the RDS **Endpoint**.
+### Step 3: Create IAM Role and Instance Profile for EC2
+1. Open **IAM -> Roles -> Create role**:
+   - **Trusted entity type:** `AWS service`
+   - **Service or use case:** `EC2` -> click **Next**
+2. **Add permissions:**
+   - If building and pushing Docker images directly on the EC2 host (recommended when Docker is not installed locally), attach **`AmazonEC2ContainerRegistryPowerUser`** temporarily during Step 8, then replace it with **`AmazonEC2ContainerRegistryReadOnly`** for runtime least privilege.
+   - If pushing images from a local workstation that already has Docker installed, attach **`AmazonEC2ContainerRegistryReadOnly`** directly.
+3. **Name, review, and create:**
+   - **Role name:** `it-ticketing-ec2-ecr-role`
+   - Click **Create role**. The AWS Console automatically creates an EC2 Instance Profile with the same name.
 
-### Step 5: Create Private Amazon ECR Repositories and Publish Images
-1. Navigate to **Amazon ECR -> Repositories -> Create repository** (Private) and create:
-   - `it-ticketing-backend`
-   - `it-ticketing-frontend`
-2. Build and push both images from a workstation with Docker and AWS CLI configured:
+### Step 4: Create Private Amazon ECR Repositories
+1. Open **Amazon ECR -> Private registry -> Repositories -> Create repository**.
+2. Create the backend repository:
+   - **Visibility:** `Private`
+   - **Repository name:** `it-ticketing-backend`
+   - Keep default encryption and click **Create repository**.
+3. Repeat for the frontend repository:
+   - **Visibility:** `Private`
+   - **Repository name:** `it-ticketing-frontend`
+
+### Step 5: Create DB Subnet Group and Amazon RDS for MySQL
+1. Open **RDS -> Subnet groups -> Create DB subnet group**:
+   - **Name:** `it-ticketing-private-db-subnets`
+   - **Description:** `Two-AZ private subnet group for IT Ticketing RDS MySQL`
+   - **VPC:** `it-ticketing-vpc`
+   - **Add subnets -> Availability Zones:** Select both AZs, then select only the **2 Private Subnets** (`it-ticketing-subnet-private1-...` and `it-ticketing-subnet-private2-...`).
+   - Click **Create**.
+2. Open **RDS -> Databases -> Create database**:
+   - **Choose a database creation method:** `Standard create`
+   - **Engine options:** `MySQL` -> select **MySQL `8.4.x` exclusively** (do **not** select MySQL `8.0.x`, which incurs automatic RDS Extended Support surcharges)
+   - **Templates:** `Sandbox` (selects Single-AZ deployment; replaces the older `Free tier` template in the current RDS Console)
+   - **Settings:**
+     - **DB instance identifier:** `it-ticketing-db`
+     - **Master username:** `admin`
+     - **Credentials management:** `Self managed` (avoids AWS Secrets Manager charges)
+     - **Master password:** Enter and confirm a strong password (store securely; never commit to Git)
+   - **Instance configuration:** `Burstable classes (includes t classes)` -> `db.t3.micro` or `db.t4g.micro`
+   - **Storage:** `20 GiB` General Purpose SSD (`gp3` or `gp2`); lower from `100`/`400 GiB` if prefilled, and **uncheck** `Enable storage autoscaling`
+   - **Connectivity:**
+     - **Compute resource:** `Don't connect to an EC2 compute resource`
+     - **Virtual private cloud (VPC):** `it-ticketing-vpc`
+     - **DB subnet group:** `it-ticketing-private-db-subnets`
+     - **Public access:** `No`
+     - **VPC security group (firewall):** `Choose existing` -> select **`it-ticketing-rds-sg`** and remove `default`
+   - **Monitoring:** Select `Standard` Database Insights and **uncheck** `Enable Enhanced monitoring`.
+   - **Additional configuration** (expand this section):
+     - **Initial database name:** `ticketing_db` (required so the backend pool connects without `ER_BAD_DB_ERROR`)
+     - **Backup / Deletion protection:** Uncheck `Enable automated backups` (or set retention to `0 days`) and keep `Enable deletion protection` unchecked for clean teardown.
+   - Click **Create database** and wait until status changes to **Available** (typically 5 to 10 minutes).
+3. Select `it-ticketing-db` and copy the **Endpoint** under **Connectivity & security** (for example, `it-ticketing-db.xxxxxxxxxxxx.ap-southeast-1.rds.amazonaws.com`).
+
+### Step 6: Launch Amazon EC2 Instance
+1. Open **EC2 -> Instances -> Launch instances**:
+   - **Name:** `it-ticketing-ec2`
+   - **Application and OS Images (AMI):** `Ubuntu Server 24.04 LTS (HVM), SSD Volume Type` (`64-bit (x86)`)
+   - **Instance type:** `t3.micro` (avoid legacy `t2.micro`)
+   - **Key pair (login):** Create a new RSA `.pem` key pair (for example, `it-ticketing-key.pem`) and store it outside the repository directory.
+   - **Network settings -> Edit:**
+     - **VPC:** `it-ticketing-vpc`
+     - **Subnet:** `it-ticketing-subnet-public1-...` (Public Subnet)
+     - **Auto-assign public IP:** `Enable`
+     - **Firewall (security groups):** `Select existing security group` -> select **`it-ticketing-ec2-sg`**
+   - **Configure storage:** `20 GiB` `gp3` (provides space for container build layers)
+   - **Advanced details:**
+     - **IAM instance profile:** Select **`it-ticketing-ec2-ecr-role`**
+2. Click **Launch instance**, wait for status **Running** (`2/2 checks passed`), and record the **Public IPv4 address**.
+
+### Step 7: Prepare the EC2 Host (Swap, Docker, Compose, and AWS CLI)
+1. Connect to the EC2 instance over SSH (from PowerShell or terminal):
    ```bash
-   export AWS_REGION=us-east-1
-   export IMAGE_TAG=v1
-   ./scripts/push-ecr.sh
+   ssh -i <path-to-key.pem> ubuntu@<EC2-PUBLIC-IP>
    ```
-   *(If building directly on the EC2 host rather than a local workstation, temporarily attach `AmazonEC2ContainerRegistryPowerUser` to `it-ticketing-ec2-ecr-role` during the push step, then revert the role to `AmazonEC2ContainerRegistryReadOnly` for runtime operation.)*
-
-### Step 6: Launch Amazon EC2 and Deploy Services
-1. Navigate to **EC2 -> Launch instance**:
-   - Name: `it-ticketing-ec2`
-   - AMI: **Ubuntu Server 24.04 LTS** (64-bit x86)
-   - Instance type: `t3.micro` or `t2.micro`
-   - Key pair: select or create an `.pem` key pair (never committed to Git)
-   - Network settings:
-     - VPC: `it-ticketing-vpc`
-     - Subnet: **Public Subnet (AZ-1)**
-     - Auto-assign public IP: **Enable**
-     - Security group: **`it-ticketing-ec2-sg`**
-   - Advanced details -> **IAM instance profile**: **`it-ticketing-ec2-ecr-role`**
-2. Connect via SSH and install Docker Engine, Docker Compose plugin, and AWS CLI v2:
+2. Add a 2 GiB swap file (prevents out-of-memory errors during React/Vite builds on 1 GiB micro instances) and install Docker Engine, Docker Compose plugin, and AWS CLI v2:
    ```bash
-   ssh -i <your-key.pem> ubuntu@<EC2-PUBLIC-IP>
+   # Configure 2 GiB swap
+   sudo fallocate -l 2G /swapfile
+   sudo chmod 600 /swapfile
+   sudo mkswap /swapfile
+   sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
+   # Install base tools and Docker Engine + Compose v2 plugin
    sudo apt-get update
-   sudo apt-get install -y ca-certificates curl gnupg git unzip
+   sudo apt-get install -y ca-certificates curl gnupg git unzip netcat-openbsd
    curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker $USER
+   sudo usermod -aG docker "$USER"
    sudo systemctl enable --now docker
-   newgrp docker
 
+   # Install AWS CLI v2 (x86_64)
    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-   unzip -q awscliv2.zip && sudo ./aws/install && rm -rf aws awscliv2.zip
+   unzip -q awscliv2.zip
+   sudo ./aws/install
+   rm -rf aws awscliv2.zip
    ```
-3. Clone the repository and configure runtime environment variables in `.env`:
+3. Disconnect (`exit`) and reconnect via SSH so your shell session activates the `docker` group cleanly, then verify all prerequisites and the attached IAM role:
    ```bash
-   git clone <REPOSITORY-URL>
+   docker --version
+   docker compose version
+   aws --version
+   aws sts get-caller-identity
+   ```
+   Confirm `aws sts get-caller-identity` returns an `Arn` referencing `it-ticketing-ec2-ecr-role`.
+
+### Step 8: Build and Publish Container Images to Amazon ECR (`ap-southeast-1`)
+1. Clone your public repository on EC2 and run the ECR publish script:
+   ```bash
+   git clone <YOUR-PUBLIC-REPOSITORY-URL>
    cd Cloud-Computing-Project
+   chmod +x scripts/*.sh
+   AWS_REGION=ap-southeast-1 IMAGE_TAG=v1 ./scripts/push-ecr.sh
+   ```
+   *(If you pushed images from a local workstation instead, simply clone the repository on EC2 and skip running `push-ecr.sh`.)*
+2. Verify in the **Amazon ECR Console** (`ap-southeast-1`) that both `it-ticketing-backend:v1` and `it-ticketing-frontend:v1` appear in their private repositories.
+3. **Enforce Least Privilege:** If you temporarily attached `AmazonEC2ContainerRegistryPowerUser` in Step 3, open **IAM -> Roles -> `it-ticketing-ec2-ecr-role`**, remove `AmazonEC2ContainerRegistryPowerUser`, and attach **`AmazonEC2ContainerRegistryReadOnly`**.
+
+### Step 9: Configure Environment Variables, Verify RDS Reachability, and Deploy
+1. Confirm private VPC connectivity from EC2 to RDS on port `3306`:
+   ```bash
+   nc -zv -w 5 <RDS-ENDPOINT> 3306
+   ```
+   Expected output: `Connection to <RDS-ENDPOINT> 3306 port [tcp/mysql] succeeded!`
+2. Create and secure the runtime `.env` file on EC2 (never committed to Git):
+   ```bash
    cp .env.example .env
    chmod 600 .env
    nano .env
    ```
-   Populate `DB_HOST` (RDS endpoint), `DB_USER`, `DB_PASSWORD`, `DB_NAME=ticketing_db`, `FRONTEND_PORT=80`, `BACKEND_IMAGE`, and `FRONTEND_IMAGE`.
-4. Authenticate Docker to Amazon ECR using the EC2 IAM Role, pull the images, and start the stack:
+   Set the following values (using the exact ECR URIs printed by `push-ecr.sh`):
+   ```env
+   DB_HOST=<RDS-ENDPOINT>
+   DB_PORT=3306
+   DB_USER=admin
+   DB_PASSWORD=<YOUR-RDS-MASTER-PASSWORD>
+   DB_NAME=ticketing_db
+   DB_SSL=true
+   PORT=3000
+   FRONTEND_PORT=80
+   BACKEND_IMAGE=<AWS-ACCOUNT-ID>.dkr.ecr.ap-southeast-1.amazonaws.com/it-ticketing-backend:v1
+   FRONTEND_IMAGE=<AWS-ACCOUNT-ID>.dkr.ecr.ap-southeast-1.amazonaws.com/it-ticketing-frontend:v1
+   ```
+   *(Notes: The backend uses `mysql2` v3, which natively supports MySQL 8.4 `caching_sha2_password` authentication. Setting `DB_SSL=true` encrypts EC2-to-RDS traffic in transit using RDS TLS at no additional cost. No manual SQL migration is required: on container startup, `backend/src/db.js` connects to `ticketing_db` and automatically runs `CREATE TABLE IF NOT EXISTS SupportTicket` before `/health` returns `200 OK`.)*
+3. Authenticate Docker to Amazon ECR using the read-only EC2 IAM role, pull the published images, and start both containers without rebuilding locally:
    ```bash
-   AWS_REGION=us-east-1
+   AWS_REGION=ap-southeast-1
    AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
    aws ecr get-login-password --region "$AWS_REGION" | \
      docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
    docker compose pull
-   docker compose up -d
+   docker compose up -d --no-build
    docker ps
    ```
-5. Execute end-to-end verification and record results in [docs/testing-evidence.md](docs/testing-evidence.md):
+   Confirm `ticketing-backend` transitions to `(healthy)` and `ticketing-frontend` maps `0.0.0.0:80->80/tcp`.
+
+### Step 10: Execute Verification Tests and Capture Evidence
+1. **Functionality and Health Verification (on EC2 or local workstation):**
    ```bash
    curl -i http://<EC2-PUBLIC-IP>/health
    ./scripts/test-api.sh http://<EC2-PUBLIC-IP>
+   ```
+   Open `http://<EC2-PUBLIC-IP>` in a web browser and capture screenshots of the Requester and IT Support Staff workflows.
+2. **Data Persistence and Failure/Recovery Verification (on EC2):**
+   ```bash
    ./scripts/test-recovery.sh http://localhost
    ```
+3. **Security Isolation and RBAC Verification:**
+   - **Role-Based Access Control (negative tests):** `./scripts/test-api.sh` automatically verifies that a `requester` receives HTTP `403 Forbidden` when attempting to assign a technician, change priority, or resolve a ticket. You can also capture a standalone negative RBAC check:
+     ```bash
+     curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
+       -H "Content-Type: application/json" \
+       -H "x-user-role: requester" \
+       -d '{"assignedTo":"tech-01","priority":"Critical","status":"RESOLVED"}'
+     ```
+     Expected result: `HTTP/1.1 403 Forbidden`.
+   - **Network Port Isolation (run from your local workstation outside AWS):**
+     ```powershell
+     # Verify backend port 3000 is unreachable publicly (must time out)
+     curl.exe -v --connect-timeout 5 http://<EC2-PUBLIC-IP>:3000/health
+
+     # Verify RDS port 3306 is unreachable from the public internet (TcpTestSucceeded: False)
+     Test-NetConnection -ComputerName <RDS-ENDPOINT> -Port 3306
+     ```
+4. Document all captured logs and screenshots in [docs/testing-evidence.md](docs/testing-evidence.md).
 
 ---
 
 ## 8. AWS Resource Cleanup Procedure
 
-Execute the following teardown sequence after all testing evidence and demonstration recordings have been completed to prevent ongoing billing charges:
+Execute the following teardown sequence **in order** once all testing evidence and demonstration recordings are finalized. Do not merely stop the RDS database (AWS automatically restarts stopped RDS instances after 7 consecutive days); delete all billable resources completely:
 
-1. **Terminate EC2 Compute Resources:**
-   - Open **EC2 -> Instances**, select `it-ticketing-ec2`, and choose **Instance state -> Terminate (delete) instance**.
-   - Verify under **EC2 -> Volumes** and **EC2 -> Elastic IPs** that no orphaned EBS volumes or unassociated Elastic IPs remain.
-2. **Delete Amazon RDS Database and Subnet Group:**
+1. **Delete Amazon RDS Database (`it-ticketing-db`):**
    - Open **RDS -> Databases**, select `it-ticketing-db`, and choose **Actions -> Delete**.
-   - Deselect **Create final snapshot** and **Retain automated backups**, then confirm deletion.
-   - Once the database instance is removed, delete `it-ticketing-private-db-subnets` under **RDS -> Subnet groups** and verify that **RDS -> Snapshots** is empty.
-3. **Remove Amazon ECR Repositories:**
-   - Delete both repositories and stored images from the AWS Console or via AWS CLI:
+   - Deselect **Create final snapshot** and **Retain automated backups**, confirm deletion, and wait until the database disappears from the list. Verify **RDS -> Snapshots** is empty.
+2. **Terminate EC2 Instance (`it-ticketing-ec2`):**
+   - Open **EC2 -> Instances**, select `it-ticketing-ec2`, and choose **Instance state -> Terminate (delete) instance**.
+   - Confirm under **EC2 -> Volumes** that the 20 GiB EBS volume is deleted, and check **EC2 -> Elastic IPs** to confirm no unassociated Elastic IPs remain.
+3. **Delete Amazon ECR Repositories:**
+   - Delete both `it-ticketing-backend` and `it-ticketing-frontend` (including stored images) in the AWS Console or via AWS CLI:
      ```bash
-     aws ecr delete-repository --repository-name it-ticketing-backend --force --region us-east-1
-     aws ecr delete-repository --repository-name it-ticketing-frontend --force --region us-east-1
+     aws ecr delete-repository --repository-name it-ticketing-backend --force --region ap-southeast-1
+     aws ecr delete-repository --repository-name it-ticketing-frontend --force --region ap-southeast-1
      ```
-4. **Remove Security Groups and Custom VPC:**
-   - After EC2 and RDS network interfaces are released, delete `it-ticketing-rds-sg` and `it-ticketing-ec2-sg` under **VPC -> Security groups**.
-   - Delete `it-ticketing-vpc` under **VPC -> Your VPCs** (along with its subnets, route tables, and Internet Gateway).
-5. **Remove IAM Role (Optional):**
+4. **Delete RDS DB Subnet Group:**
+   - Once Step 1 has fully completed, open **RDS -> Subnet groups** and delete `it-ticketing-private-db-subnets`.
+5. **Delete Security Groups (Strict Order):**
+   - After EC2 and RDS network interfaces are released, open **VPC -> Security groups** and delete **`it-ticketing-rds-sg` first**, then **`it-ticketing-ec2-sg`** (deleting in reverse order fails because `it-ticketing-rds-sg` references `it-ticketing-ec2-sg`).
+6. **Delete Custom VPC (`it-ticketing-vpc`):**
+   - Open **VPC -> Your VPCs** and delete `it-ticketing-vpc` (this cleans up its subnets, route tables, and Internet Gateway together).
+7. **Delete IAM Role and EC2 Key Pair:**
    - Open **IAM -> Roles** and delete `it-ticketing-ec2-ecr-role`.
-6. **Confirm Zero Active Billable Resources:**
-   - Review **AWS Billing and Cost Management -> Bills** and **Free Tier** to verify that no running compute, database, storage, or public IP resources remain active.
+   - Open **EC2 -> Key Pairs** and delete `it-ticketing-key`.
+8. **Confirm Zero Active Billable Resources:**
+   - Open **AWS Billing and Cost Management -> Bills** and **Budgets** to verify that no running compute, database, storage, or public IPv4 resources remain active.

@@ -101,12 +101,24 @@ fi
 request GET "/api/tickets/${TICKET_1}" ""
 assert_status 200 "GET /api/tickets/:ticketId"
 
-# 5. Role Enforcement Check (Requester cannot assign technician)
+# 5. Role Enforcement Checks (Requester must receive 403 Forbidden on staff-only actions)
 request PUT "/api/tickets/${TICKET_1}" \
   '{"assignedTo":"tech-01"}' \
   -H "x-user-role: requester" \
   -H "x-requester-id: STU-TEST-01"
-assert_status 403 "PUT /api/tickets/:ticketId blocked for requester assigning tech"
+assert_status 403 "RBAC: requester blocked from assigning technician"
+
+request PUT "/api/tickets/${TICKET_1}" \
+  '{"priority":"Critical"}' \
+  -H "x-user-role: requester" \
+  -H "x-requester-id: STU-TEST-01"
+assert_status 403 "RBAC: requester blocked from changing ticket priority"
+
+request PUT "/api/tickets/${TICKET_1}" \
+  '{"status":"RESOLVED","resolutionNote":"Unauthorized self-resolve"}' \
+  -H "x-user-role: requester" \
+  -H "x-requester-id: STU-TEST-01"
+assert_status 403 "RBAC: requester blocked from resolving ticket"
 
 # 6. Staff Assigns Technician (auto-transitions OPEN -> ASSIGNED)
 request PUT "/api/tickets/${TICKET_1}" \

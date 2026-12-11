@@ -8,10 +8,10 @@ Use this document to record command outputs and screenshots for all four require
 
 ## Test Environment Summary
 
-- **AWS Region:** `<e.g. us-east-1>`
-- **EC2 Instance Type / OS:** `<e.g. t3.micro / Ubuntu 24.04 LTS>`
+- **AWS Region:** `ap-southeast-1` (Asia Pacific - Singapore)
+- **EC2 Instance Type / OS:** `t3.micro` / Ubuntu 24.04 LTS
 - **Public URL:** `http://<EC2-PUBLIC-IP>`
-- **RDS Engine / Class:** `MySQL 8.0 / db.t3.micro (Private DB Subnet Group)`
+- **RDS Engine / Class:** `MySQL 8.4 / db.t3.micro (Private DB Subnet Group)`
 - **Test Date:** `<YYYY-MM-DD>`
 
 ---
@@ -26,7 +26,7 @@ chmod +x scripts/test-api.sh
 ./scripts/test-api.sh http://<EC2-PUBLIC-IP>
 ```
 
-**Expected Result:** All 11 checks pass (`GET /health` 200 with `database: connected`, `POST` 201 with Title Case priority normalization, filtered `GET` 200, single `GET` 200, requester `PUT` role guard 403, staff `PUT` auto-assign 200, staff `PUT` resolve with `resolvedAt` 200, `DELETE` guard on resolved ticket 400, requester `PUT` close with `closedAt` 200, and soft-delete `DELETE` setting `CANCELLED` 200).
+**Expected Result:** All 13 checks pass (`GET /health` 200 with `database: connected`, `POST` 201 with Title Case priority normalization, filtered `GET` 200, single `GET` 200, three requester `PUT` RBAC guards 403 for technician assignment/priority/resolution, staff `PUT` auto-assign 200, staff `PUT` resolve with `resolvedAt` 200, `DELETE` guard on resolved ticket 400, requester `PUT` close with `closedAt` 200, and soft-delete `DELETE` setting `CANCELLED` 200).
 
 **Captured Terminal Output:**
 ```text
@@ -123,7 +123,37 @@ nc -zv -w 5 <RDS-ENDPOINT> 3306
 [Paste Test-NetConnection / nc timeout output here]
 ```
 
-### 3.3. Secrets & Git History Audit
+### 3.3. Role-Based Access Control (RBAC) Negative Testing
+Verify that a `requester` receives `HTTP 403 Forbidden` when attempting IT Support Staff actions (assigning a technician, changing priority, or resolving a ticket):
+
+```bash
+# Assign technician as requester -> must return 403 Forbidden
+curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
+  -H "Content-Type: application/json" \
+  -H "x-user-role: requester" \
+  -d '{"assignedTo":"tech-01"}'
+
+# Escalate priority as requester -> must return 403 Forbidden
+curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
+  -H "Content-Type: application/json" \
+  -H "x-user-role: requester" \
+  -d '{"priority":"Critical"}'
+
+# Resolve ticket as requester -> must return 403 Forbidden
+curl -i -X PUT http://<EC2-PUBLIC-IP>/api/tickets/<TICKET-ID> \
+  -H "Content-Type: application/json" \
+  -H "x-user-role: requester" \
+  -d '{"status":"RESOLVED","resolutionNote":"Unauthorized"}'
+```
+
+**Expected Result:** All three requests return `HTTP/1.1 403 Forbidden` (also automated inside `./scripts/test-api.sh`).
+
+**Captured Output:**
+```text
+[Paste HTTP 403 Forbidden responses here]
+```
+
+### 3.4. Secrets & Git History Audit
 Run locally inside `Cloud-Computing-Project`:
 
 ```bash
@@ -138,7 +168,7 @@ git grep -n -E '(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|aws_secret_access_key|BEGIN R
 [Paste clean git log / git grep output here]
 ```
 
-### 3.4. AWS Console Security Screenshots
+### 3.5. AWS Console Security Screenshots
 - [ ] **EC2 Security Group Inbound Rules (80 public, 22 My IP only):** `![EC2 SG](evidence/05-ec2-security-group.png)`
 - [ ] **RDS Security Group Inbound Rules (3306 from EC2 SG only):** `![RDS SG](evidence/06-rds-security-group.png)`
 - [ ] **RDS Connectivity & Security (Publicly accessible: No, 2-AZ Subnet Group):** `![RDS Private](evidence/07-rds-private-network.png)`
@@ -151,13 +181,15 @@ git grep -n -E '(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|aws_secret_access_key|BEGIN R
 Verify Docker's `restart: always` policy and Nginx's dynamic DNS resolver recover the API automatically after an unexpected container crash.
 
 ### 4.1. Simulated Backend Container Crash (on EC2)
+*(Note: `docker kill` / `docker stop` marks a container as manually stopped in Docker Engine, which suppresses restart policies. Sending `SIGKILL` to the container's host PID simulates a real unexpected process crash (exit code 137), triggering Docker's `restart: always` auto-recovery.)*
+
 ```bash
 # 1. Confirm healthy baseline
 docker ps
 curl -s http://localhost/health
 
-# 2. Force-kill the backend container
-docker kill ticketing-backend
+# 2. Simulate an unexpected backend crash (SIGKILL to container process)
+sudo kill -9 "$(docker inspect -f '{{.State.Pid}}' ticketing-backend)"
 
 # 3. Wait ~5 seconds and verify Docker auto-restarted it
 sleep 5
