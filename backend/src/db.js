@@ -50,6 +50,9 @@ function getPool() {
     throw error;
   }
 
+  const sslEnabled =
+    String(process.env.DB_SSL || "").trim().toLowerCase() === "true";
+
   pool = mysql.createPool({
     host: process.env.DB_HOST,
     port: Number(process.env.DB_PORT) || 3306,
@@ -61,6 +64,7 @@ function getPool() {
     queueLimit: 0,
     connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 5000,
     timezone: "Z",
+    ...(sslEnabled ? { ssl: { rejectUnauthorized: false } } : {}),
   });
 
   return pool;

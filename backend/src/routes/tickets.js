@@ -296,9 +296,20 @@ router.put("/:ticketId", async (req, res, next) => {
         });
       }
 
-      if (assignedTo !== undefined || resolutionNote !== undefined) {
+      if (existing.status === "CLOSED" || existing.status === "CANCELLED") {
+        return res.status(400).json({
+          message: `Cannot edit a ${existing.status} ticket`,
+        });
+      }
+
+      if (
+        assignedTo !== undefined ||
+        resolutionNote !== undefined ||
+        priority !== undefined
+      ) {
         return res.status(403).json({
-          message: "Only IT Support Staff can assign technicians or record resolution notes",
+          message:
+            "Only IT Support Staff can assign technicians, change priority, or record resolution notes",
         });
       }
 

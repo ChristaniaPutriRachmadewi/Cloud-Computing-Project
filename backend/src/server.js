@@ -74,9 +74,12 @@ app.use((err, req, res, next) => {
   const dbUnavailableCodes = new Set([
     "DB_CONFIG_MISSING",
     "ECONNREFUSED",
+    "ECONNRESET",
+    "EHOSTUNREACH",
     "ETIMEDOUT",
     "ENOTFOUND",
     "PROTOCOL_CONNECTION_LOST",
+    "PROTOCOL_SEQUENCE_TIMEOUT",
     "ER_ACCESS_DENIED_ERROR",
     "ER_BAD_DB_ERROR",
   ]);
